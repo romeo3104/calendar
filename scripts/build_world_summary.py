@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import urljoin
+from urllib.parse import quote_plus, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import requests
@@ -37,42 +37,41 @@ FAVICON_CANDIDATES = [
     ("favicon.png", "image/png"),
 ]
 
+def google_news_rss(query: str) -> str:
+    return (
+        "https://news.google.com/rss/search?"
+        f"q={quote_plus(query)}&hl=ja&gl=JP&ceid=JP:ja"
+    )
+
+
 NEWS_SOURCES = {
-    "Reuters日本語": [
-        (
-            "https://news.google.com/rss/search?"
-            "q=site:jp.reuters.com%20"
-            "(市場%20OR%20経済%20OR%20株式%20OR%20債券%20OR%20原油%20OR%20為替%20OR%20金)%20when:1d"
-            "&hl=ja&gl=JP&ceid=JP:ja"
-        ),
+    "NHKニュース": [
+        google_news_rss("site:nhk.or.jp (経済 OR 金融 OR 株価 OR 市場) when:2d"),
     ],
-    "Bloomberg日本語": [
-        (
-            "https://news.google.com/rss/search?"
-            "q=site:bloomberg.com/jp/news/articles%20when:3d"
-            "&hl=ja&gl=JP&ceid=JP:ja"
-        ),
-        (
-            "https://news.google.com/rss/search?"
-            "q=site:bloomberg.co.jp/news/articles%20when:3d"
-            "&hl=ja&gl=JP&ceid=JP:ja"
-        ),
-        (
-            "https://news.google.com/rss/search?"
-            "q=(site:bloomberg.com/jp/news/articles%20OR%20site:bloomberg.co.jp/news/articles)%20"
-            "(市場%20OR%20経済%20OR%20株式%20OR%20債券%20OR%20原油%20OR%20為替%20OR%20金%20OR%20政策)%20when:7d"
-            "&hl=ja&gl=JP&ceid=JP:ja"
-        ),
-        (
-            "https://news.google.com/rss/search?"
-            "q=site:bloomberg.com/jp/latest%20when:2d"
-            "&hl=ja&gl=JP&ceid=JP:ja"
-        ),
+    "みんかぶ": [
+        google_news_rss("site:minkabu.jp/news (株式 OR 為替 OR 債券 OR 経済) when:3d"),
+    ],
+    "株探": [
+        google_news_rss("site:kabutan.jp/news (株式 OR 経済 OR 決算 OR 市場) when:3d"),
     ],
 }
 
+NEWS_SOURCE_DOMAINS = {
+    "NHKニュース": ("nhk.or.jp",),
+    "みんかぶ": ("minkabu.jp",),
+    "株探": ("kabutan.jp",),
+}
+NEWS_SOURCE_ALIASES = {
+    "NHKニュース": ("nhk",),
+    "みんかぶ": ("みんかぶ", "minkabu"),
+    "株探": ("株探", "kabutan"),
+}
+
 JAPANESE_CHAR_PATTERN = re.compile(r"[ぁ-んァ-ヶ一-龠々ー]")
-NOISE_SUFFIX_PATTERN = re.compile(r"\s*[-|｜]\s*(Reuters|Bloomberg|ロイター|ブルームバーグ).*$", re.IGNORECASE)
+NOISE_SUFFIX_PATTERN = re.compile(
+    r"\s*[-|｜]\s*(NHK(?:ニュース)?|みんかぶ|株探(?:ニュース)?).*$",
+    re.IGNORECASE,
+)
 NEWS_TITLE_EXCLUDE_PATTERN = re.compile(
     r"(?:"
     r"\bStock\s+Price\s+Quote\b|"
@@ -83,34 +82,6 @@ NEWS_TITLE_EXCLUDE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-
-BLOOMBERG_ALLOWED_LINK_PATTERN = re.compile(
-    r"https?://(?:www\.)?(?:"
-    r"bloomberg\.co\.jp/news/|"
-    r"bloomberg\.com/jp(?:/news/|/latest)?|"
-    r"news\.google\.com/(?:rss/)?articles/"
-    r")",
-    re.IGNORECASE,
-)
-
-BLOOMBERG_JP_FALLBACK_URLS = [
-    "https://www.bloomberg.com/jp",
-    "https://www.bloomberg.co.jp/",
-]
-BLOOMBERG_JP_ARTICLE_PATH_PATTERN = re.compile(
-    r"(?:href=|data-url=|content=)[\"']"
-    r"(?P<link>(?:https?://(?:www\.)?bloomberg\.(?:co\.jp|com)/jp/news/articles/[^\"'#? ]+(?:\?[^\"'# ]*)?|"
-    r"https?://(?:www\.)?bloomberg\.co\.jp/news/articles/[^\"'#? ]+(?:\?[^\"'# ]*)?|"
-    r"/jp/news/articles/[^\"'#? ]+(?:\?[^\"'# ]*)?|"
-    r"/news/articles/[^\"'#? ]+(?:\?[^\"'# ]*)?))"
-    r"[\"']"
-    r"[^>]*>(?P<title>.*?)</a>",
-    re.IGNORECASE | re.DOTALL,
-)
-BLOOMBERG_JP_OG_URL_PATTERN = re.compile(
-    r"<meta[^>]+property=[\"']og:url[\"'][^>]+content=[\"']([^\"']+)[\"']",
-    re.IGNORECASE,
-)
 
 YAHOO_TOPIX_URLS = [
     "https://finance.yahoo.co.jp/quote/998405.T",
@@ -648,21 +619,6 @@ def fill_derived_fields(
         change_pct = (change / previous) * 100
 
     return previous, change, change_pct
-
-
-def normalize_bloomberg_article_url(url: str) -> str:
-    normalized = html.unescape(url).strip()
-    if not normalized:
-        return ""
-    if normalized.startswith("//"):
-        normalized = f"https:{normalized}"
-    if normalized.startswith("/jp/"):
-        normalized = urljoin("https://www.bloomberg.com", normalized)
-    elif normalized.startswith("/news/"):
-        normalized = urljoin("https://www.bloomberg.co.jp", normalized)
-    normalized = normalized.replace("https://bloomberg.com/", "https://www.bloomberg.com/")
-    normalized = normalized.replace("https://bloomberg.co.jp/", "https://www.bloomberg.co.jp/")
-    return normalized
 
 
 def parse_yahoo_topix_history_rows(text: str) -> Optional[tuple[float, Optional[float], Optional[float], Optional[float], Optional[str]]]:
@@ -1760,77 +1716,55 @@ def is_japanese_title(title: str) -> bool:
     return bool(title and JAPANESE_CHAR_PATTERN.search(title))
 
 
-def is_noise_news_title(title: str, publisher: str) -> bool:
+def is_noise_news_title(title: str) -> bool:
     if not title:
         return True
 
-    if publisher == "Bloomberg日本語" and NEWS_TITLE_EXCLUDE_PATTERN.search(title):
-        return True
-
-    return False
+    return bool(NEWS_TITLE_EXCLUDE_PATTERN.search(title))
 
 
 def is_allowed_news_link(link: str, publisher: str) -> bool:
     if not link:
         return False
 
-    if publisher == "Bloomberg日本語":
-        return bool(BLOOMBERG_ALLOWED_LINK_PATTERN.search(link))
+    try:
+        parsed = urlparse(html.unescape(link).strip())
+        port = parsed.port
+    except ValueError:
+        return False
 
-    return True
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+    ):
+        return False
+
+    hostname = parsed.hostname.lower().removeprefix("www.")
+    if hostname == "news.google.com":
+        return parsed.path.startswith(("/rss/articles/", "/articles/"))
+
+    return any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in NEWS_SOURCE_DOMAINS[publisher]
+    )
 
 
 def is_allowed_news_source(source_name: str, publisher: str) -> bool:
-    if publisher != "Bloomberg日本語":
-        return True
-
     if not source_name:
-        return True
+        return False
 
-    normalized = html.unescape(source_name).strip().lower()
-    return "bloomberg" in normalized or "ブルームバーグ" in normalized
-
-
-def fetch_bloomberg_jp_homepage_items(session: requests.Session, limit: int = 10) -> List[dict]:
-    items: List[dict] = []
-    seen_titles = set()
-
-    for url in BLOOMBERG_JP_FALLBACK_URLS:
-        try:
-            response = session.get(url, timeout=30)
-            response.raise_for_status()
-            raw_html = decode_response_content(response)
-
-            og_url_match = BLOOMBERG_JP_OG_URL_PATTERN.search(raw_html)
-            base_url = og_url_match.group(1) if og_url_match else url
-
-            for match in BLOOMBERG_JP_ARTICLE_PATH_PATTERN.finditer(raw_html):
-                title = normalize_news_title(strip_html_tags(match.group("title")))
-                link = normalize_bloomberg_article_url(urljoin(base_url, match.group("link")))
-
-                if (
-                    not title
-                    or not link
-                    or not is_allowed_news_link(link, "Bloomberg日本語")
-                    or not is_japanese_title(title)
-                    or is_noise_news_title(title, "Bloomberg日本語")
-                    or title in seen_titles
-                ):
-                    continue
-
-                seen_titles.add(title)
-                items.append({
-                    "title": title,
-                    "link": link,
-                    "pub_date": "",
-                    "source": "Bloomberg",
-                })
-                if len(items) >= limit:
-                    return items
-        except Exception:
-            LOGGER.exception("Bloomberg日本語ホーム取得失敗: %s", url)
-
-    return items
+    normalized = html.unescape(source_name).strip().casefold()
+    for alias in NEWS_SOURCE_ALIASES[publisher]:
+        normalized_alias = alias.casefold()
+        if normalized_alias.isascii():
+            if re.search(rf"(?<![a-z0-9]){re.escape(normalized_alias)}(?![a-z0-9])", normalized):
+                return True
+        elif normalized_alias in normalized:
+            return True
+    return False
 
 
 def fetch_news_items(session: requests.Session, publisher: str, urls: List[str], limit: int = 10) -> List[dict]:
@@ -1851,16 +1785,13 @@ def fetch_news_items(session: requests.Session, publisher: str, urls: List[str],
                 pub_date = (item.findtext("pubDate") or "").strip()
                 source_name = (item.findtext("source") or "").strip()
 
-                if publisher == "Bloomberg日本語":
-                    link = normalize_bloomberg_article_url(link)
-
                 if (
                     not title
                     or not link
                     or not is_allowed_news_link(link, publisher)
                     or not is_allowed_news_source(source_name, publisher)
                     or not is_japanese_title(title)
-                    or is_noise_news_title(title, publisher)
+                    or is_noise_news_title(title)
                     or title in seen_titles
                 ):
                     continue
@@ -1874,22 +1805,22 @@ def fetch_news_items(session: requests.Session, publisher: str, urls: List[str],
                 })
                 if len(items) >= limit:
                     return items
-        except Exception as exc:
+        except (requests.RequestException, ET.ParseError) as exc:
             LOGGER.exception("ニュース取得失敗: %s", url)
             errors.append(f"{url}: {exc}")
-
-    if publisher == "Bloomberg日本語" and not items:
-        fallback_items = fetch_bloomberg_jp_homepage_items(session, limit=limit)
-        if fallback_items:
-            return fallback_items
 
     if items:
         return items
 
     if errors:
-        return [{"title": f"日本語ニュース取得失敗: {' / '.join(errors)}", "link": "", "pub_date": ""}]
+        LOGGER.error("%sニュースを取得できませんでした: %s", publisher, " / ".join(errors))
 
-    return [{"title": "日本語ニュースを取得できませんでした。", "link": "", "pub_date": ""}]
+    return [{
+        "title": "現在、ニュースを取得できませんでした。",
+        "link": "",
+        "pub_date": "",
+        "source": publisher,
+    }]
 
 
 def fetch_all_data() -> Dict[str, List[MarketRow]]:

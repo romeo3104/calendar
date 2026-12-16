@@ -200,7 +200,7 @@ GitHub Pages で公開する年カレンダーと、世界経済サマリーを�
 - `latest.json`
   - 最新サマリーの機械読取用データ
 - 日付付きファイル
-  - 生成履歴の保存
+  - 生成日のサマリー（Pages の再デプロイ後も過去分が保存される保証はありません）
 
 ### 4-2. 表示内容
 
@@ -211,8 +211,9 @@ GitHub Pages で公開する年カレンダーと、世界経済サマリーを�
   - New York
 - 概況テキスト
 - カテゴリ別テーブル
-- Reuters 日本語ニュース
-- Bloomberg 日本語ニュース
+- NHK ニュース
+- みんかぶ
+- 株探
 - カレンダーへ戻るボタン
 
 補足:
@@ -297,13 +298,14 @@ GitHub Pages で公開する年カレンダーと、世界経済サマリーを�
 - 財務省 CSV
   - 日本国債利回り
 - Google ニュース RSS
-  - Reuters 日本語、Bloomberg 日本語ニュースの取得入口
+  - NHK、みんかぶ、株探の経済・金融ニュースを検索
 
 補足:
 
 - TOPIX と J-REIT は単一取得元に依存せず、複数ソースで補完する
-- 日本語ニュースは Google ニュース RSS と Bloomberg 日本語トップ補完を組み合わせる
-- ニュースタイトルの日本語判定や不要なサフィックス除去のフィルタリングを行う
+- ニュースは無料で閲覧できる媒体を対象とし、媒体名と HTTPS のリンク先ドメインを検証する
+- 記事リンクは媒体の公式サイト、または Google ニュースの記事リンクに限定する
+- ニュースタイトルの日本語判定、重複除去、不要なサフィックス除去を行う
 
 ### 4-6. TOPIX の取得フロー
 
@@ -345,38 +347,38 @@ J-REIT も複数ソースで取得します。
 このリポジトリでは workflow を役割で分けます。
 
 - `deploy-calendar-midnight.yml`
-  - Pages 配信用の本体 workflow
+  - JST 深夜の Pages 更新 workflow
   - カレンダーを生成する
-  - 世界経済サマリーも `--force` 付きで生成する
+  - 公開中の最新サマリーを取得して引き継ぐ
   - `dist/` を artifact として Pages へ配信する
 - `deploy-world-summary.yml`
   - 世界経済サマリー生成 workflow
   - カレンダーも生成する（`dist/` 再作成のため必須）
-  - `push`・手動実行では `--force`、定期実行では時刻条件付きで生成する
+  - `push`・手動実行・定期実行のいずれも `--force` 付きで生成する
   - `dist/` を artifact として Pages へ配信する
 
 補足:
 
 - 両 workflow ともカレンダーとサマリーの両方を生成し、`dist/` 全体を Pages に出す
 - `build_calendar.py` は `dist/` を再作成するため、サマリーだけを個別に配信すると `index.html` が欠けて 404 になる
-- 同一 concurrency group (`pages`) で排他制御する
+- 両 workflow は `push` と手動実行の両方で起動し、同一 concurrency group (`pages`) のキャンセル設定により競合する可能性がある
+- `deploy-world-summary.yml` の定期実行は `--force` を指定するため、Python 側の `should_run_now()` による時刻判定を通らない
 
 ### 5-2. 定期実行時刻
 
-世界経済サマリーは、workflow 側の `cron` と Python 側の時刻判定を組み合わせて運用します。
+世界経済サマリーは workflow の `cron` で定期実行します。Python 側にも時刻判定がありますが、workflow の `--force` により現在の定期実行では使われません。
 
 `deploy-calendar-midnight.yml`:
 
 - `0 15 * * *` UTC（= JST 0:00）
-  - 毎日深夜にカレンダーを再生成し、サマリーも `--force` で生成する
+  - 毎日深夜にカレンダーを再生成し、公開中の最新サマリーを引き継ぐ
 
 `deploy-world-summary.yml`:
 
-- `10 20 * * *` UTC（= NY 16:10 EST / 冬時間期間）
-- `10 21 * * *` UTC（= NY 17:10 EDT / 夏時間期間）
-  - NY 市場クローズ 10 分後を狙う
-  - 夏時間と冬時間で UTC が 1 時間ずれるため、2 つの cron を設定する
-  - 定期実行時は Python 側の `should_run_now()` で NY 16 時台かつ 10 分以降を確認する
+- `10 20 * * *` UTC（= NY 16:10 EDT / 15:10 EST）
+- `10 21 * * *` UTC（= NY 16:10 EST / 17:10 EDT）
+  - 夏時間と冬時間の両方をカバーするため 2 つの cron を設定する
+  - 現状はいずれの cron も `--force` 付きで実行され、NY 16:10 の判定は行われない
 
 時刻調整時の確認箇所:
 
@@ -388,9 +390,9 @@ J-REIT も複数ソースで取得します。
 | トリガー | カレンダー | サマリー | 備考 |
 |---|---|---|---|
 | `push` to main | 生成 | `--force` で生成 | 両 workflow が起動する |
-| `workflow_dispatch` | 生成 | `--force` で生成 | 手動実行 |
-| `schedule`（midnight） | 生成 | `--force` で生成 | JST 0:00 |
-| `schedule`（summary） | 生成 | 時刻条件付き | NY 16:10 判定 |
+| `workflow_dispatch` | 生成 | `--force` で生成 | 両 workflow が起動する |
+| `schedule`（midnight） | 生成 | 公開中の最新を引き継ぐ | JST 0:00 |
+| `schedule`（summary） | 生成 | `--force` で生成 | 両方の UTC cron で生成 |
 
 ## 6. ローカル生成手順
 
